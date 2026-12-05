@@ -27,6 +27,10 @@ export function resetPassword () {
       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
       return
     }
+    if (typeof email !== 'string' || typeof answer !== 'string') {
+      res.status(400).send(res.__('Invalid request.'))
+      return
+    }
     const normalizedEmail = String(email).toLowerCase().trim()
     const attempt = failedAttempts.get(normalizedEmail)
     if (attempt && attempt.lockedUntil > Date.now()) {
@@ -54,7 +58,9 @@ export function resetPassword () {
         if (user) {
           const updatedUser = await user.update({ password: newPassword })
           verifySecurityAnswerChallenges(updatedUser, answer)
-          res.json({ user: updatedUser })
+          // patched: confirm success without echoing the full user record (which includes the
+          // password hash and other sensitive fields) back to the caller.
+          res.json({ user: { id: updatedUser.id, email: updatedUser.email } })
         }
       } else {
         const count = (attempt?.count ?? 0) + 1

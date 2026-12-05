@@ -380,9 +380,10 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
   app.use('/rest/user/reset-password', rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 5,
+    standardHeaders: true,
     message: { error: 'Too many password reset attempts. Please try again after 15 minutes.' }
   }))
-
+  
   // vuln-code-snippet start changeProductChallenge
   /** Authorization **/
   /* Checks on JWT in Authorization header */ // vuln-code-snippet hide-line
