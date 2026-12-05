@@ -37,8 +37,6 @@ export function resetPassword () {
       res.status(429).json({ error: 'Account temporarily locked due to too many failed reset attempts.' })
       return
     }
-      return
-    }
     if (!newPassword || newPassword === 'undefined') {
       res.status(401).send(res.__('Password cannot be empty.'))
       return
