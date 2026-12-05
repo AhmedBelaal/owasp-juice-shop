@@ -302,11 +302,17 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
   app.use('/encryptionkeys', serveIndexMiddleware, serveIndex('encryptionkeys', { icons: true, view: 'details' }))
   app.use('/encryptionkeys/:file', serveKeyFiles())
 
-  /* /logs directory browsing */ // vuln-code-snippet neutral-line accessLogDisclosureChallenge
-  app.use('/support/logs', serveIndexMiddleware, serveIndex('logs', { icons: true, view: 'details' })) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
-  app.use('/support/logs', verify.accessControlChallenges()) // vuln-code-snippet hide-line
-  app.use('/support/logs/:file', serveLogFiles()) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
-
+    /* logs directory browsing disabled & access restricted to authenticated admins */
+  app.use('/support/logs', (req: Request, res: Response, next: NextFunction) => {
+    const token = utils.jwtFrom(req)
+    const decodedToken = security.verify(token) && security.decode(token)
+    if (decodedToken?.data?.role === security.roles.admin) {
+      next()
+    } else {
+      res.status(403).json({ error: 'Access to server logs is restricted to administrators.' })
+    }
+  })
+  app.use('/support/logs/:file', serveLogFiles())
   /* Swagger documentation for B2B v2 endpoints */
   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument))
 
@@ -369,22 +375,15 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
   })
   app.use(morgan('combined', { stream: accessLogStream }))
 
-  /* Rate limiting */
-  app.enable('trust proxy')
-  // patched: key the limiter on the real connection IP (req.socket.remoteAddress), not the
-  // attacker-controlled X-Forwarded-For header which could be rotated to evade the limit, and
-  // lower the ceiling so a guessable security answer can't be brute-forced in bulk. This raises
-  // the cost of guessing weak/OSINT-derived answers (resetPasswordBjoernChallenge,
-  // resetPasswordMortyChallenge). trust proxy stays enabled so passkey origin resolution is
-  // unaffected; only this limiter ignores the forwarded header.
+  /* Rate limiting — disable untrusted proxy headers and strictly throttle password resets */
+  app.set('trust proxy', false)
   app.use('/rest/user/reset-password', rateLimit({
-    windowMs: 5 * 60 * 1000,
-    max: 10,
+    windowMs: 15 * 60 * 1000,
+    max: 5,
     standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: (req: any) => req.socket?.remoteAddress ?? 'unknown'
+    message: { error: 'Too many password reset attempts. Please try again after 15 minutes.' }
   }))
-
+  
   // vuln-code-snippet start changeProductChallenge
   /** Authorization **/
   /* Checks on JWT in Authorization header */ // vuln-code-snippet hide-line
@@ -443,7 +442,11 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
   /* Captcha Bypass challenge verification */
   app.post('/api/Feedbacks', verify.captchaBypassChallenge())
   /* User registration challenge verifications before finale takes over */
-  app.post('/api/Users', (req: Request, res: Response, next: NextFunction) => {
+    app.post('/api/Users', (req: Request, res: Response, next: NextFunction) => {
+    if (req.body?.role !== undefined && req.body.role !== security.roles.customer) {
+      res.status(403).json({ error: 'Privilege escalation denied: role cannot be assigned during registration.' })
+      return
+    }
     if (req.body.email !== undefined && req.body.password !== undefined && req.body.passwordRepeat !== undefined) {
       if (req.body.email.length !== 0 && req.body.password.length !== 0) {
         req.body.email = req.body.email.trim()
@@ -451,7 +454,16 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
         req.body.passwordRepeat = req.body.passwordRepeat.trim()
       } else {
         res.status(400).send(res.__('Invalid email/password cannot be empty'))
+        return
       }
+    }
+    req.body = {
+      email: req.body?.email,
+      password: req.body?.password,
+      passwordRepeat: req.body?.passwordRepeat,
+      securityQuestion: req.body?.securityQuestion,
+      securityAnswer: req.body?.securityAnswer,
+      role: security.roles.customer
     }
     next()
   })
