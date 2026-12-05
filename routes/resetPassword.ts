@@ -13,6 +13,10 @@ import { challenges, users } from '../data/datacache'
 import * as security from '../lib/insecurity'
 import { UserModel } from '../models/user'
 
+const MAX_FAILED_ATTEMPTS = 5
+const LOCKOUT_MS = 15 * 60 * 1000
+const failedAttempts = new Map<string, { count: number, lockedUntil: number }>()
+
 export function resetPassword () {
   return async ({ body, connection }: Request, res: Response, next: NextFunction) => {
     const email = body.email
@@ -21,6 +25,12 @@ export function resetPassword () {
     const repeatPassword = body.repeat
     if (!email || !answer) {
       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+      return
+    }
+    const normalizedEmail = String(email).toLowerCase().trim()
+    const attempt = failedAttempts.get(normalizedEmail)
+    if (attempt && attempt.lockedUntil > Date.now()) {
+      res.status(429).json({ error: 'Account temporarily locked due to too many failed reset attempts.' })
       return
     }
     if (!newPassword || newPassword === 'undefined') {
@@ -39,6 +49,7 @@ export function resetPassword () {
         }]
       })
       if ((data != null) && security.hmac(answer) === data.answer) {
+        failedAttempts.delete(normalizedEmail)
         const user = await UserModel.findByPk(data.UserId)
         if (user) {
           const updatedUser = await user.update({ password: newPassword })
@@ -46,6 +57,11 @@ export function resetPassword () {
           res.json({ user: updatedUser })
         }
       } else {
+        const count = (attempt?.count ?? 0) + 1
+        failedAttempts.set(normalizedEmail, {
+          count,
+          lockedUntil: count >= MAX_FAILED_ATTEMPTS ? Date.now() + LOCKOUT_MS : 0
+        })
         res.status(401).send(res.__('Wrong answer to security question.'))
       }
     } catch (error) {
@@ -53,7 +69,6 @@ export function resetPassword () {
     }
   }
 }
-
 function verifySecurityAnswerChallenges (user: UserModel, answer: string) {
   challengeUtils.solveIf(challenges.resetPasswordJimChallenge, () => { return user.id === users.jim.id && answer === 'Samuel' })
   challengeUtils.solveIf(challenges.resetPasswordBenderChallenge, () => { return user.id === users.bender.id && answer === 'Stop\'n\'Drop' })
